@@ -23,14 +23,24 @@ jobs:
         java-version: '17'
         cache: gradle
 
+    - name: Set up Android SDK
+      uses: android-actions/setup-android@v3
+
     - name: Install Gradle
       run: |
         sudo apt-get update
         sudo apt-get install -y gradle
 
+    - name: Create Gradle Wrapper if missing
+      run: |
+        if [ ! -f "./gradlew" ]; then
+          gradle wrapper --gradle-version 8.10
+          chmod +x gradlew
+        fi
+
     - name: Build Debug APK
       run: |
-        gradle assembleDebug --no-daemon
+        ./gradlew assembleDebug --no-daemon
 
     - name: Upload APK Artifact
       uses: actions/upload-artifact@v4
