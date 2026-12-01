@@ -7,7 +7,6 @@ import android.os.ParcelFileDescriptor
 import com.example.data.DocumentType
 import com.example.data.ParsedDocumentResult
 import java.io.BufferedReader
-import java.io.InputStream
 import java.io.InputStreamReader
 import java.util.zip.ZipInputStream
 
@@ -70,8 +69,6 @@ object DocumentParsers {
         val pageCount = renderer.pageCount
         val sb = StringBuilder()
         sb.append("PDF Document: $fileName\nTotal Pages: $pageCount\n\n")
-        sb.append("--- [PDF Content Overview] ---\n")
-        sb.append("This PDF document contains $pageCount pages. Use the page navigation bar below to view individual rendered pages.\n")
         renderer.close()
         pfd.close()
 
@@ -88,8 +85,6 @@ object DocumentParsers {
             ?: return ParsedDocumentResult(title = fileName, type = DocumentType.WORD, error = "Cannot read Word file")
 
         val sb = StringBuilder()
-        sb.append("Word Document: $fileName\n\n")
-
         try {
             val zipInputStream = ZipInputStream(inputStream)
             var entry = zipInputStream.nextEntry
@@ -104,15 +99,17 @@ object DocumentParsers {
                     val paragraphs = mutableListOf<String>()
                     var currentParagraph = StringBuilder()
                     for (match in matches) {
-                        val text = match.groupValues[1]
-                        currentParagraph.append(text)
-                        if (currentParagraph.length > 80) {
-                            paragraphs.add(currentParagraph.toString())
+                        var text = match.groupValues[1]
+                        // Clean any xml entities
+                        text = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
+                        currentParagraph.append(text).append(" ")
+                        if (currentParagraph.length > 100) {
+                            paragraphs.add(currentParagraph.toString().trim())
                             currentParagraph = StringBuilder()
                         }
                     }
                     if (currentParagraph.isNotEmpty()) {
-                        paragraphs.add(currentParagraph.toString())
+                        paragraphs.add(currentParagraph.toString().trim())
                     }
                     if (paragraphs.isNotEmpty()) {
                         foundText = true
@@ -127,16 +124,16 @@ object DocumentParsers {
             inputStream.close()
 
             if (!foundText) {
-                sb.append("No text extracted or file format unsupported. Showing raw content info.")
+                sb.append("No text extracted from Word document.")
             }
         } catch (e: Exception) {
-            sb.append("Error parsing Word XML: ${e.localizedMessage}")
+            sb.append("Error parsing Word document: ${e.localizedMessage}")
         }
 
         return ParsedDocumentResult(
             title = fileName,
             type = DocumentType.WORD,
-            textContent = sb.toString()
+            textContent = sb.toString().trim()
         )
     }
 
@@ -147,7 +144,6 @@ object DocumentParsers {
         val sharedStrings = mutableListOf<String>()
         val sheets = mutableListOf<List<List<String>>>()
         val summarySb = StringBuilder()
-        summarySb.append("Excel Spreadsheet: $fileName\n\n")
 
         try {
             val zipInputStream = ZipInputStream(inputStream)
@@ -161,7 +157,9 @@ object DocumentParsers {
                         val xml = reader.readText()
                         val regex = "<t[^>]*>(.*?)</t>".toRegex()
                         for (match in regex.findAll(xml)) {
-                            sharedStrings.add(match.groupValues[1])
+                            var t = match.groupValues[1]
+                            t = t.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
+                            sharedStrings.add(t)
                         }
                     }
                     entry.name.startsWith("xl/worksheets/sheet") -> {
@@ -175,10 +173,9 @@ object DocumentParsers {
             }
             inputStream.close()
 
-            // Parse sheet cells
             var sheetIndex = 1
             for ((_, xml) in sheetEntries.entries.sortedBy { it.key }) {
-                summarySb.append("=== Sheet $sheetIndex ===\n")
+                summarySb.append("Sheet $sheetIndex\n")
                 val rowRegex = "<row[^>]*>(.*?)</row>".toRegex()
                 val cellRegex = "<c[^>]*>(.*?)</c>".toRegex()
                 val vRegex = "<v[^>]*>(.*?)</v>".toRegex()
@@ -192,7 +189,6 @@ object DocumentParsers {
                         val vMatch = vRegex.find(cellContent)
                         if (vMatch != null) {
                             val vVal = vMatch.groupValues[1]
-                            // Check if it references shared strings
                             val resolvedText = if (cellContent.contains("t=\"s\"")) {
                                 val sIndex = vVal.toIntOrNull()
                                 if (sIndex != null && sIndex in sharedStrings.indices) sharedStrings[sIndex] else vVal
@@ -204,9 +200,9 @@ object DocumentParsers {
                             rowCells.add("")
                         }
                     }
-                    if (rowCells.isNotEmpty()) {
+                    if (rowCells.isNotEmpty() && rowCells.any { it.isNotBlank() }) {
                         sheetRows.add(rowCells)
-                        summarySb.append(rowCells.joinToString(" | ")).append("\n")
+                        summarySb.append(rowCells.filter { it.isNotBlank() }.joinToString("   |   ")).append("\n")
                     }
                 }
                 sheets.add(sheetRows)
@@ -215,16 +211,16 @@ object DocumentParsers {
             }
 
             if (sheets.isEmpty()) {
-                summarySb.append("No worksheets found or unparsable format.")
+                summarySb.append("No spreadsheet data found.")
             }
         } catch (e: Exception) {
-            summarySb.append("Error parsing Excel file: ${e.localizedMessage}")
+            summarySb.append("Error parsing Excel spreadsheet: ${e.localizedMessage}")
         }
 
         return ParsedDocumentResult(
             title = fileName,
             type = DocumentType.EXCEL,
-            textContent = summarySb.toString(),
+            textContent = summarySb.toString().trim(),
             sheetsData = sheets
         )
     }
@@ -234,7 +230,6 @@ object DocumentParsers {
             ?: return ParsedDocumentResult(title = fileName, type = DocumentType.POWERPOINT, error = "Cannot read PowerPoint file")
 
         val sb = StringBuilder()
-        sb.append("PowerPoint Presentation: $fileName\n\n")
         val slides = mutableListOf<String>()
 
         try {
@@ -255,19 +250,31 @@ object DocumentParsers {
 
             var slideNum = 1
             for ((_, xml) in slideEntries.entries.sortedBy { it.key }) {
-                val slideSb = StringBuilder()
+                // Extract text from <a:t> tags
                 val regex = "<a:t[^>]*>(.*?)</a:t>".toRegex()
+                val slideSentences = mutableListOf<String>()
                 for (match in regex.findAll(xml)) {
-                    slideSb.append(match.groupValues[1]).append(" ")
+                    var text = match.groupValues[1]
+                    text = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
+                    if (text.isNotBlank()) {
+                        slideSentences.add(text.trim())
+                    }
                 }
-                val slideText = slideSb.toString().trim()
+                // If no <a:t> found, fallback to stripping all xml tags
+                val slideText = if (slideSentences.isNotEmpty()) {
+                    slideSentences.joinToString(" ")
+                } else {
+                    // Strip all tags and clean whitespace
+                    xml.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim()
+                }
+
                 slides.add(slideText)
-                sb.append("--- Slide $slideNum ---\n").append(if (slideText.isNotEmpty()) slideText else "(Empty slide)").append("\n\n")
+                sb.append("Slide $slideNum\n").append(if (slideText.isNotEmpty()) slideText else "(Empty slide)").append("\n\n")
                 slideNum++
             }
 
             if (slides.isEmpty()) {
-                sb.append("No slides found or unsupported presentation format.")
+                sb.append("No presentation slides found.")
             }
         } catch (e: Exception) {
             sb.append("Error parsing presentation: ${e.localizedMessage}")
@@ -276,7 +283,7 @@ object DocumentParsers {
         return ParsedDocumentResult(
             title = fileName,
             type = DocumentType.POWERPOINT,
-            textContent = sb.toString(),
+            textContent = sb.toString().trim(),
             slidesData = slides,
             pagesCount = if (slides.isNotEmpty()) slides.size else 1
         )
@@ -290,7 +297,7 @@ object DocumentParsers {
         return ParsedDocumentResult(
             title = fileName,
             type = DocumentType.UNKNOWN,
-            textContent = text
+            textContent = text.trim()
         )
     }
 }

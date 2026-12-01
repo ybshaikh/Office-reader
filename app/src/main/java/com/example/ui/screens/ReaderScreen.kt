@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -12,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -24,9 +30,17 @@ fun ReaderScreen(viewModel: DocumentViewModel) {
     val state by viewModel.uiState.collectAsState()
     val doc = state.currentDocument
     val result = state.parsedResult
+    val context = LocalContext.current
 
     var showSearch by remember { mutableStateOf(false) }
     var showFontMenu by remember { mutableStateOf(false) }
+    var isEditingMode by remember { mutableStateOf(false) }
+    var editableText by remember { mutableStateOf(result?.textContent ?: "") }
+
+    // Update editableText when result changes
+    LaunchedEffect(result?.textContent) {
+        editableText = result?.textContent ?: ""
+    }
 
     // 2-Finger Zoom & Pan state
     var scale by remember { mutableStateOf(1f) }
@@ -45,7 +59,7 @@ fun ReaderScreen(viewModel: DocumentViewModel) {
                             modifier = Modifier.testTag("reader_document_title")
                         )
                         Text(
-                            text = doc?.type?.name ?: "",
+                            text = if (isEditingMode) (if (state.isMarathi) "एकाड मोड (Edit & Copy Mode)" else "Edit & Copy Mode") else (doc?.type?.name ?: ""),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -60,8 +74,34 @@ fun ReaderScreen(viewModel: DocumentViewModel) {
                     }
                 },
                 actions = {
+                    // Toggle Edit / Select / Copy Mode
+                    IconButton(
+                        onClick = { isEditingMode = !isEditingMode },
+                        modifier = Modifier.testTag("toggle_edit_mode_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isEditingMode) Icons.Default.Visibility else Icons.Default.Edit,
+                            contentDescription = "Toggle Edit / Read Mode",
+                            tint = if (isEditingMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    // Copy All text button
+                    IconButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val textToCopy = if (isEditingMode) editableText else (result?.textContent ?: "")
+                            val clip = ClipData.newPlainText("Document Text", textToCopy)
+                            clipboard.setPrimaryClip(clip)
+                            Toast.makeText(context, if (state.isMarathi) "मजकूर कॉपी केला!" else "Copied to clipboard!", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.testTag("copy_all_button")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy All Text")
+                    }
+
                     // Reset zoom button
-                    if (scale != 1f || offsetX != 0f || offsetY != 0f) {
+                    if (!isEditingMode && (scale != 1f || offsetX != 0f || offsetY != 0f)) {
                         IconButton(
                             onClick = { scale = 1f; offsetX = 0f; offsetY = 0f },
                             modifier = Modifier.testTag("reset_zoom_button")
@@ -69,12 +109,14 @@ fun ReaderScreen(viewModel: DocumentViewModel) {
                             Icon(Icons.Default.Refresh, contentDescription = "Reset Zoom")
                         }
                     }
+
                     IconButton(
                         onClick = { showSearch = !showSearch },
                         modifier = Modifier.testTag("search_toggle_button")
                     ) {
                         Icon(Icons.Default.Search, contentDescription = "Search")
                     }
+
                     Box {
                         IconButton(
                             onClick = { showFontMenu = true },
@@ -170,8 +212,32 @@ fun ReaderScreen(viewModel: DocumentViewModel) {
                         }
                     }
                 }
+                isEditingMode -> {
+                    // Editing / Scratchpad Mode with Full Select, Copy, Cut, Paste support
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp)
+                    ) {
+                        Text(
+                            text = if (state.isMarathi) "येथे मजकूर निवडा, कॉपी, कट किंवा पेस्ट करा:" else "Select, copy, cut, or paste text below:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                        OutlinedTextField(
+                            value = editableText,
+                            onValueChange = { editableText = it },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("editable_document_text_field"),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = state.fontSizeSp.sp),
+                            label = { Text("Document Content Editor") }
+                        )
+                    }
+                }
                 else -> {
-                    // Document content with 2-Finger Pinch-to-Zoom & Pan support
+                    // Document content with SelectionContainer (Select & Copy) & 2-Finger Zoom/Pan
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -212,14 +278,18 @@ fun ReaderScreen(viewModel: DocumentViewModel) {
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                         Spacer(modifier = Modifier.height(8.dp))
-                                        Divider()
+                                        HorizontalDivider()
                                         Spacer(modifier = Modifier.height(12.dp))
-                                        Text(
-                                            text = result?.textContent ?: "",
-                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.fontSizeSp.sp),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.testTag("document_body_text")
-                                        )
+                                        
+                                        // SelectionContainer allows selecting and copying text natively
+                                        SelectionContainer {
+                                            Text(
+                                                text = result?.textContent ?: "",
+                                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.fontSizeSp.sp),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.testTag("document_body_text")
+                                            )
+                                        }
                                     }
                                 }
                             }
